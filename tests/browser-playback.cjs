@@ -7,7 +7,7 @@ const server = createServer((req, res) => {
   res.setHeader('Content-Type','text/javascript');
   if (req.url === '/tts/index.js') { res.end('export const saveTtsProviderSettings=()=>{}; export const getPreviewString=()=>"Preview"; export const registerTtsProvider=()=>{};'); return; }
   if (req.url === '/script.js') { res.end('export const event_types={}; export const eventSource={};'); return; }
-  if (req.url === '/extensions.js') { res.end('export const extension_settings={tts:{}};'); return; }
+  if (req.url === '/extensions.js') { res.end('export const extension_settings={tts:{enabled:true,currentProvider:"PocketTTS WebSocket"}};'); return; }
   try {
    const path = req.url.replace('/extension/dist', '');
    let source = readFileSync(root + path, 'utf8');
@@ -158,7 +158,7 @@ const server = createServer((req, res) => {
     window._pttsProvider = provider;
     const requests = [];
     provider._worker = {postMessage(message) { if(message.type==='send') requests.push(message.payload); }, terminate() {}};
-    window.extension_settings = {tts:{multi_voice_enabled:true,'PocketTTS WebSocket':{voiceMap:{
+    window.extension_settings = {tts:{enabled:true,currentProvider:'PocketTTS WebSocket',multi_voice_enabled:true,'PocketTTS WebSocket':{voiceMap:{
      'Mona ("Quotes")':'Mona','Mona (*Text inside asterisks*)':'alba','Mona (Other text)':'disabled'}}}};
     try {
      queue.adp.active = true;
@@ -172,7 +172,67 @@ const server = createServer((req, res) => {
      const sent = requests.map(r=>[r.voice, r.text]);
      const expected = [['alba','Smiles softly.'],['alba','Leans in.'],['Mona','Hello there.'],['Mona','How are you?']];
      if (JSON.stringify(sent) !== JSON.stringify(expected)) throw Error('Multi-voice segments wrong: '+JSON.stringify(sent));
-     return {segments:sent.length};
+     // Inspect queued payloads too, so the in-flight limit cannot hide wrong voices.
+     const take = () => {
+      const payloads = provider._wsPending.map(p => [p.payload.voice, p.payload.text]);
+      provider._wsPending = [];
+      provider._sendQueue = [];
+      queue.adp.tracks.length = 0;
+      return payloads;
+     };
+     take();
+     const settings = window.extension_settings.tts;
+     settings['PocketTTS WebSocket'].voiceMap['Mona (Other text)'] = 'nova';
+     const quotes = [['"','"'],['“','”'],['«','»'],['「','」'],['『','』'],['＂','＂']];
+     const cases = quotes.map(([open, close]) => [
+      `Before. ${open}First sentence.\n\nSecond sentence.${close} *She nods.\nThen waves.* After.`,
+      [['nova','Before.'],['Mona','First sentence.'],['Mona','Second sentence.'],
+       ['alba','She nods.'],['alba','Then waves.'],['nova','After.']],
+     ]);
+     cases.push([
+      'Before. "First sentence. Still speaking" then *nods* after.',
+      [['nova','Before.'],['Mona','First sentence.'],['Mona','Still speaking'],
+       ['nova','then'],['alba','nods'],['nova','after.']],
+     ]);
+     let runs = 0;
+     for (const [text, expected] of cases) {
+      for (const size of [1, 2, 7, text.length]) {
+       queue.adp.lastMsgId = null;
+       for (let end = size; end < text.length; end += size) queue.processNewText(text.slice(0, end), 20);
+       queue.processNewText(text, 20);
+       queue.flushBuffer();
+       const actual = take();
+       if (JSON.stringify(actual) !== JSON.stringify(expected)) throw Error(`Chunk size ${size}: ${JSON.stringify(actual)} for ${text}`);
+       runs++;
+      }
+     }
+     // A sentence cut must keep the opening delimiter even with an empty buffer.
+     queue.adp.lastMsgId = null;
+     queue.processNewText('"First sentence. ', 21);
+     if (JSON.stringify(take()) !== JSON.stringify([['Mona','First sentence.']])) throw Error('Open quote did not stream');
+     queue.processNewText('"First sentence. Second sentence." Other.', 21);
+     queue.flushBuffer();
+     if (JSON.stringify(take()) !== JSON.stringify([['Mona','Second sentence.'],['nova','Other.']])) throw Error('Sentence cut lost open quote');
+     // An unfinished quote/action belongs only to its own message.
+     let msgId = 40;
+     for (const open of ['"', '*']) {
+      queue.processNewText(open + 'Unfinished. ', msgId++);
+      queue.processNewText('Next message.', msgId++);
+      queue.flushBuffer();
+      const expected = [[open === '"' ? 'Mona' : 'alba','Unfinished.'],['nova','Next message.']];
+      if (JSON.stringify(take()) !== JSON.stringify(expected)) throw Error('Delimiter leaked into next message');
+     }
+     queue.adp.lastMsgId = null;
+     queue.processNewText('"Old unfinished quote', 29);
+     queue.processNewText('*New action* other.', 29);
+     queue.flushBuffer();
+     if (JSON.stringify(take()) !== JSON.stringify([['alba','New action'],['nova','other.']])) throw Error('Regeneration retained old quote state');
+     settings.multi_voice_enabled = false;
+     queue.adp.lastMsgId = null;
+     queue.processNewText('"Dialogue" *action* other.', 30);
+     queue.flushBuffer();
+     if (JSON.stringify(take()) !== JSON.stringify([['nova','"Dialogue" *action* other.']])) throw Error('Disabled multi-voice changed the text');
+     return {segments:sent.length, streamingCases:runs};
     } finally {
      delete window.extension_settings;
      provider._closeWorker();
@@ -196,7 +256,7 @@ const server = createServer((req, res) => {
      provider._sendQueue = [];
      return texts;
     };
-    window.extension_settings = {tts:{narrate_quoted_only:true,'PocketTTS WebSocket':{voiceMap:{}}}};
+    window.extension_settings = {tts:{enabled:true,currentProvider:'PocketTTS WebSocket',narrate_quoted_only:true,'PocketTTS WebSocket':{voiceMap:{}}}};
     const narrate = (text, msgId) => {
      queue.adp.lastMsgId = null;
      for (const end of [20, text.length]) queue.processNewText(text.slice(0, end), msgId);
@@ -207,7 +267,7 @@ const server = createServer((req, res) => {
     try {
      queue.adp.active = true;
      queue.adp.msgCharName = 'Mona';
-     narrate('She waves. *Smiles.* "Hello there. How are you?" She leaves.', 10);
+     narrate('She waves. *Smiles.* "Hello there.\nHow are you?" She leaves.', 10);
      const quoted = take();
      if (JSON.stringify(quoted) !== JSON.stringify(['Hello there.','How are you?'])) throw Error('Quoted-only sent: '+JSON.stringify(quoted));
      const beforeEnd = narrate('No dialogue here. *She sighs.* Just narration.', 11);

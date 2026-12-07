@@ -51,7 +51,7 @@ Single persistent connection to `/v1/audio/stream`. Requests are fire-and-forget
 
 Voice mapping: SillyTavern's TTS Voice Map section.
 
-With SillyTavern's **Multi-voice** option enabled, the voice map lists `Name ("Quotes")`, `Name (*Text inside asterisks*)` and `Name (Other text)` for each character. Streaming text is cut at each quote or asterisk, and the next segment continues with its own voice. Quotes and asterisks are not spoken. A segment set to `disabled` is skipped. A character without segment entries uses its plain voice.
+With SillyTavern's **Multi-voice** option enabled, the voice map lists `Name ("Quotes")`, `Name (*Text inside asterisks*)` and `Name (Other text)` for each character. Streaming text is cut at each quote or asterisk, and the next segment continues with its own voice. Open quotes and asterisks keep their voice across streaming chunks, sentence cuts and line breaks until the matching delimiter closes them. Each new message starts outside any segment. Quotes and asterisks are not spoken. A segment set to `disabled` is skipped. A character without segment entries uses its plain voice.
 
 With SillyTavern's **Only narrate "quotes"** option enabled, only quoted text is spoken, and it still streams as it arrives. As in SillyTavern, a message without any quote is narrated in full. That is known only when the message ends, so such a message starts playing after generation finishes.
 

@@ -121,14 +121,13 @@ function appendText(text) {
                 }
                 continue;
             }
-            // Like ST, a quote does not continue past a line break.
+            // Sentence cuts and line breaks keep the segment open until its closer.
         }
-        else if (ch === adp.segmentCloser || (adp.segmentType === 'dialogue' && ch === '\n')) {
+        else if (ch === adp.segmentCloser) {
             cutSegment();
             adp.segmentType = 'other';
             adp.segmentCloser = '';
-            if (ch !== '\n')
-                continue;
+            continue;
         }
         adp.textBuffer += ch;
     }
